@@ -14,7 +14,6 @@ import com.mountain.for_mountain.domain.lineworks.model.LineWorksUser;
 import com.mountain.for_mountain.domain.lineworks.model.LineWorksOrgUnitMember;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,24 +36,6 @@ public class LineWorksDirectorySyncService {
     private final GroupRepository groupRepository;
     private final GroupMemberRepository groupMemberRepository;
 
-    @Scheduled(cron = "${line-works.sync-cron:0 15 2 * * *}")
-    public void syncScheduled() {
-        if (!lineWorksDirectoryClient.isConfigured()) {
-            return;
-        }
-        try {
-            LineWorksSyncResponse result = syncDirectory();
-            log.info("LINE WORKS directory link sync completed. users={}, orgUnits={}, employeesLinked={}, groupsLinked={}, skipped={}",
-                    result.getUsersFetched(),
-                    result.getOrgUnitsFetched(),
-                    result.getEmployeesLinked(),
-                    result.getGroupsLinked(),
-                    result.getEmployeesSkipped());
-        } catch (Exception e) {
-            log.error("LINE WORKS directory sync failed.", e);
-        }
-    }
-
     @Transactional
     public LineWorksSyncResponse syncDirectory() {
         if (!lineWorksDirectoryClient.isConfigured()) {
@@ -68,9 +49,10 @@ public class LineWorksDirectorySyncService {
                 .collect(Collectors.toMap(LineWorksOrgUnit::orgUnitId, LineWorksOrgUnit::name, (left, right) -> left));
         SyncCounter employeeCounter = linkEmployees(users, orgUnitNameById);
         employeeCounter.created += provisionNewEmployees(users, orgUnitNameById);
+        employeeCounter.skipped = Math.max(0, employeeCounter.skipped - employeeCounter.created);
         SyncCounter groupCounter = linkGroups(orgUnits);
         SyncCounter membershipCounter = syncGroupMembers(orgUnits);
-        removeLocalOnlyGroups();
+        removeObsoleteGroups(orgUnits);
 
         return new LineWorksSyncResponse(
                 true,
@@ -85,7 +67,7 @@ public class LineWorksDirectorySyncService {
                 groupCounter.alreadyLinked,
                 membershipCounter.linked,
                 membershipCounter.skipped,
-                "LINE WORKS directory link sync completed. Existing employee, group, and leave data were preserved."
+                "LINE WORKS profiles, organizations, leaders and memberships synchronized. Local HR fields and leave history were preserved."
         );
     }
 
@@ -159,7 +141,7 @@ public class LineWorksDirectorySyncService {
                 continue;
             }
             matchedGroupIds.add(group.get().getId());
-            List<LineWorksDirectoryCompareResponse.FieldDiff> fields = compareGroup(group.get(), orgUnit, groups);
+            List<LineWorksDirectoryCompareResponse.FieldDiff> fields = compareGroup(group.get(), orgUnit, groups, orgUnitNameById);
             if (!fields.isEmpty()) {
                 groupDiffs.add(new LineWorksDirectoryCompareResponse.GroupDiff(
                         group.get().getId(),
@@ -253,18 +235,16 @@ public class LineWorksDirectorySyncService {
             Employee employee = existing.get();
             employee.syncDirectoryProfile(
                     user.name(),
+                    user.phoneticName(),
                     user.email(),
                     orgUnitNameById.getOrDefault(user.orgUnitId(), ""),
                     user.position(),
                     user.status()
             );
-            if (user.userId().equals(employee.getLineWorksUserId())) {
-                counter.alreadyLinked++;
-                continue;
-            }
-
+            boolean alreadyLinked = user.userId().equals(employee.getLineWorksUserId());
             employee.syncLineWorksIdentity(user.userId(), emptyToNull(user.externalKey()));
-            counter.linked++;
+            if (alreadyLinked) counter.alreadyLinked++;
+            else counter.linked++;
         }
         return counter;
     }
@@ -282,12 +262,13 @@ public class LineWorksDirectorySyncService {
                 continue;
             }
             String name = hasText(user.name()) ? user.name() : user.email();
-            String department = orgUnitNameById.getOrDefault(user.orgUnitId(), "未設定");
-            String position = hasText(user.position()) ? user.position() : "社員";
-            employeeRepository.save(Employee.createFromLineWorks(
+            String department = orgUnitNameById.getOrDefault(user.orgUnitId(), "");
+            String position = user.position() == null ? "" : user.position();
+            Employee createdEmployee = Employee.createFromLineWorks(
                     employeeNumber, name, department, position, user.email(), user.status(),
-                    user.userId(), emptyToNull(user.externalKey())
-            ));
+                    user.userId(), emptyToNull(user.externalKey()));
+            createdEmployee.syncDirectoryProfile(name, user.phoneticName(), user.email(), department, position, user.status());
+            employeeRepository.save(createdEmployee);
             created++;
         }
         return created;
@@ -306,16 +287,13 @@ public class LineWorksDirectorySyncService {
                 Long leaderId = findLeaderId(orgUnit.managerUserId()).orElse(null);
                 Group created = groupRepository.save(Group.create(
                         orgUnit.name(), "LINE WORKS同期組織", leaderId, null, null, false));
-                counter.linked++;
                 return created;
             });
             groupsByOrgUnitId.put(orgUnit.orgUnitId(), group);
-            if (orgUnit.orgUnitId().equals(group.getLineWorksOrgUnitId())) {
-                counter.alreadyLinked++;
-                continue;
-            }
+            boolean alreadyLinked = orgUnit.orgUnitId().equals(group.getLineWorksOrgUnitId());
             group.syncLineWorksIdentity(orgUnit.orgUnitId(), emptyToNull(orgUnit.externalKey()));
-            counter.linked++;
+            if (alreadyLinked) counter.alreadyLinked++;
+            else counter.linked++;
         }
         for (LineWorksOrgUnit orgUnit : orgUnits) {
             Group group = groupsByOrgUnitId.get(orgUnit.orgUnitId());
@@ -323,9 +301,10 @@ public class LineWorksDirectorySyncService {
             Long parentId = Optional.ofNullable(groupsByOrgUnitId.get(orgUnit.parentOrgUnitId()))
                     .map(Group::getId)
                     .orElse(null);
-            Long leaderId = findLeaderId(orgUnit.managerUserId()).orElse(group.getLeaderId());
-            group.syncFromLineWorks(orgUnit.name(), group.getDescription(), leaderId, parentId,
+            Long leaderId = findLeaderId(orgUnit.managerUserId()).orElse(null);
+            group.syncFromLineWorks(orgUnit.name(), orgUnit.description(), leaderId, parentId,
                     group.getLineWorksOrgUnitId(), group.getLineWorksExternalKey());
+            group.syncDisplayOrder(orgUnit.displayOrder());
         }
         return counter;
     }
@@ -364,18 +343,17 @@ public class LineWorksDirectorySyncService {
                 groupMemberRepository.save(GroupMember.of(group.get().getId(), employeeId));
                 counter.linked++;
             }
-            if (managerId != null) {
-                group.get().syncLeader(managerId);
-            }
+            group.get().syncLeader(managerId);
         }
         return counter;
     }
 
-    /** LINE WORKS를 원본으로 사용할 때 로컬 전용 그룹을 정리한다. */
-    private void removeLocalOnlyGroups() {
+    /** 원본에 없는 그룹과 구성원 연결을 정리한다. 직원·휴가 이력은 유지한다. */
+    private void removeObsoleteGroups(List<LineWorksOrgUnit> orgUnits) {
+        Set<String> remoteIds = orgUnits.stream().map(LineWorksOrgUnit::orgUnitId).collect(Collectors.toSet());
         List<Group> allGroups = groupRepository.findAllByOrderByCreatedAtAsc();
         List<Group> localOnly = allGroups.stream()
-                .filter(group -> !hasText(group.getLineWorksOrgUnitId()))
+                .filter(group -> !remoteIds.contains(group.getLineWorksOrgUnitId()))
                 .toList();
         if (localOnly.isEmpty()) return;
 
@@ -386,7 +364,7 @@ public class LineWorksDirectorySyncService {
         }
         groupMemberRepository.deleteByGroupIdIn(localOnly.stream().map(Group::getId).toList());
         groupRepository.deleteAll(localOnly);
-        log.info("Removed local-only groups during LINE WORKS sync. count={}", localOnly.size());
+        log.info("Removed obsolete groups during LINE WORKS sync. count={}", localOnly.size());
     }
 
     private Optional<Employee> findEmployeeByOrgUnitMember(LineWorksOrgUnitMember member) {
@@ -477,6 +455,7 @@ public class LineWorksDirectorySyncService {
     ) {
         List<LineWorksDirectoryCompareResponse.FieldDiff> fields = new ArrayList<>();
         addDiff(fields, "name", employee.getName(), user.name());
+        addDiff(fields, "nameKana", employee.getNameKana(), user.phoneticName());
         addDiff(fields, "email", employee.getEmail(), user.email());
         addDiff(fields, "position", employee.getPosition(), user.position());
         addDiff(fields, "status", employee.getStatus(), user.status());
@@ -487,38 +466,36 @@ public class LineWorksDirectorySyncService {
     private List<LineWorksDirectoryCompareResponse.FieldDiff> compareGroup(
             Group group,
             LineWorksOrgUnit orgUnit,
-            List<Group> groups
+            List<Group> groups,
+            Map<String, String> remoteNames
     ) {
         List<LineWorksDirectoryCompareResponse.FieldDiff> fields = new ArrayList<>();
         addDiff(fields, "name", group.getName(), orgUnit.name());
+        addDiff(fields, "description", group.getDescription(), orgUnit.description());
+        addDiff(fields, "displayOrder", String.valueOf(group.getDisplayOrder()), String.valueOf(orgUnit.displayOrder()));
         String currentParentName = groups.stream()
                 .filter(item -> item.getId().equals(group.getParentGroupId()))
                 .map(Group::getName)
                 .findFirst()
                 .orElse("");
-        addDiff(fields, "parentGroup", currentParentName, resolveLineWorksOrgUnitName(orgUnit.parentOrgUnitId()));
+        addDiff(fields, "parentGroup", currentParentName, remoteNames.getOrDefault(orgUnit.parentOrgUnitId(), ""));
         String currentLeaderUserId = group.getLeaderId() == null
                 ? ""
                 : employeeRepository.findById(group.getLeaderId())
                     .map(Employee::getLineWorksUserId)
                     .orElse("");
-        addDiff(fields, "leader", currentLeaderUserId, orgUnit.managerUserId());
+        String managerUserId = lineWorksDirectoryClient.getOrgUnitMembers(orgUnit.orgUnitId()).stream()
+                .filter(LineWorksOrgUnitMember::manager)
+                .map(LineWorksOrgUnitMember::id)
+                .findFirst().orElse("");
+        addDiff(fields, "leader", currentLeaderUserId, managerUserId);
         return fields;
-    }
-
-    private String resolveLineWorksOrgUnitName(String orgUnitId) {
-        if (!hasText(orgUnitId)) {
-            return "";
-        }
-        return groupRepository.findByLineWorksOrgUnitId(orgUnitId)
-                .map(Group::getName)
-                .orElse("");
     }
 
     private void addDiff(List<LineWorksDirectoryCompareResponse.FieldDiff> fields, String field, String currentValue, String lineWorksValue) {
         String current = normalizeForCompare(currentValue);
         String remote = normalizeForCompare(lineWorksValue);
-        if (remote.isEmpty() || current.equals(remote)) {
+        if (current.equals(remote)) {
             return;
         }
         fields.add(new LineWorksDirectoryCompareResponse.FieldDiff(field, current, remote));

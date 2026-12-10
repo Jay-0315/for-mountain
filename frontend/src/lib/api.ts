@@ -469,6 +469,26 @@ export function resolveLeaderMemberIds(groups: GroupDto[], employeeId: number): 
   return Array.from(allIds);
 }
 
+export function isAutoApprovedLeave(
+  employee: Pick<EmployeeDto, "id" | "position"> | null | undefined,
+  groups: GroupDto[]
+): boolean {
+  if (!employee) return false;
+  return ["代表取締役", "取締役", "専務", "常務", "本部長", "部長", "グループ長"].includes(normalizeApprovalLabel(employee.position))
+    || groups.some((group) => group.leaderId === employee.id);
+}
+
+export function canViewAllLeaves(
+  employee: Pick<EmployeeDto, "id" | "department" | "position"> | null | undefined,
+  groups: GroupDto[]
+): boolean {
+  if (!employee) return false;
+  return normalizeApprovalLabel(employee.position) === "代表取締役"
+    || normalizeApprovalLabel(employee.department).startsWith("営業")
+    || groups.some((group) => normalizeApprovalLabel(group.name).startsWith("営業")
+      && (group.leaderId === employee.id || group.memberIds.includes(employee.id)));
+}
+
 /**
  * 신청자의 부서 그룹부터 상위 그룹으로 올라가며 승인자(각 그룹의 리더) ID 목록을 만든다.
  * 신청자 본인이 리더인 그룹은 건너뛰어 본인 승인을 방지한다.

@@ -1,7 +1,7 @@
 # LINE WORKS Directory Sync and OAuth
 
 LINE WORKS Directory API users/orgunits are linked to existing internal employee/group records.
-The default mode is link-only: existing employee, group, and leave data is preserved.
+LINE WORKS is the source for directory profiles and organization structure. Local HR fields and leave history are preserved; groups absent from LINE WORKS are removed during sync.
 
 ## OAuth login
 
@@ -11,7 +11,7 @@ The login page supports LINE WORKS Authorization Code login. Register this exact
 
 Enable the `openid`, `profile`, and `email` scopes. After authentication, the server matches the LINE WORKS `sub` (user ID) or email to an existing employee and issues a local JWT using the existing employee number. Password login remains available.
 
-LINE WORKS users that are not yet represented by an employee record are not auto-created by OAuth. This is intentional until the onboarding flow can collect required HR fields such as birth date and join date without affecting leave calculations.
+OAuth only logs in existing employee records. Directory sync provisions unmatched users with an incomplete HR profile; birth date and join date must be completed before they can request leave.
 
 ## Environment
 
@@ -60,11 +60,20 @@ ALTER TABLE `groups`
 
 ## Mapping Rules
 
-- Existing employees are matched by existing LINE WORKS user ID, LINE WORKS external key, employee number, or email.
-- Matched employees only receive `line_works_user_id` and `line_works_external_key`.
-- LINE WORKS users that cannot be matched to an existing employee are skipped.
-- Existing groups are matched by existing LINE WORKS orgunit ID, LINE WORKS external key, group name, or orgunit name.
-- Matched groups only receive `line_works_org_unit_id` and `line_works_external_key`.
-- LINE WORKS orgunits that cannot be matched to an existing group are skipped.
-- Orgunit memberships do not replace internal `group_members` in link-only mode.
-- Internal-only fields such as `excludeFromApproval` remain managed in this system.
+- Existing employees are matched by LINE WORKS user ID, external key, employee number, or email. Their internal ID and employee number remain stable.
+- Names, phonetic names, emails, primary departments, positions, and employment status are synchronized. Primary organization/team entries in `organizations[].orgUnits[]` take precedence over array order.
+- Empty departments and positions clear old assignments. LINE WORKS identity keys are refreshed even for already linked records.
+- New users with email addresses are provisioned with an incomplete HR profile. Birth date, join date, nationality, local job classification, and annual leave settings remain managed locally. Existing leave history is preserved.
+- Existing employees absent from the returned directory are retained to preserve HR and leave history. The comparison reports them as unmatched; employee counts need not be identical.
+- Groups are matched by orgunit ID, external key, or normalized name. New groups are created. Names, descriptions, display order, parent groups, leaders, and all direct memberships (including secondary memberships) follow LINE WORKS.
+- Every member page is fetched. Leadership comes from members with `isManager=true`; absence of a manager clears the old leader.
+- Groups absent from LINE WORKS, including local-only groups, and their membership links are removed. This also removes linked groups deleted remotely.
+- Colors and `excludeFromApproval` remain managed locally.
+- Scheduled and manual sync both run through the same transactional service. Invalid API payloads abort the transaction.
+- Use the comparison action after syncing to inspect remaining field differences, skipped memberships, and unmatched employees. The comparison includes cleared remote values.
+
+## Leave policy
+
+- New leave requests from a registered group leader or a senior position (`グループ長`, `部長`, `本部長`, `常務`, `専務`, `取締役`, `代表取締役`) are approved immediately. Ordinary employees still require a configured approver. Existing pending requests keep the normal approval flow.
+- Request notifications copy the active `代表取締役`. Automatically approved requests notify the applicant and copy the president. If the president is already the recipient, no duplicate CC is added.
+- The president and employees whose primary department or direct group membership starts with `営業` can read all leave requests. This read permission does not grant approval permission; only the designated approver can act.

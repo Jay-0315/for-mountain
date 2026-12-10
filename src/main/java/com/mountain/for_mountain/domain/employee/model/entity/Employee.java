@@ -142,11 +142,12 @@ public class Employee {
         this.updatedAt = LocalDateTime.now();
     }
 
-    public void syncDirectoryProfile(String name, String email, String department, String position, String status) {
+    public void syncDirectoryProfile(String name, String nameKana, String email, String department, String position, String status) {
         if (name != null && !name.isBlank()) this.name = name.trim();
+        this.nameKana = nameKana == null ? "" : nameKana.trim();
         if (email != null && !email.isBlank()) this.email = email.trim();
-        if (department != null && !department.isBlank()) this.department = department.trim();
-        if (position != null && !position.isBlank()) this.position = position.trim();
+        this.department = department == null ? "" : department.trim();
+        this.position = position == null ? "" : position.trim();
         if (status != null && !status.isBlank()) this.status = status.trim();
         this.updatedAt = LocalDateTime.now();
     }

@@ -4,6 +4,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState, useEffect, useCallback } from "react";
 import {
   calcLeaveDays,
+  canViewAllLeaves,
+  isAutoApprovedLeave,
   cancelLeave,
   createLeave,
   fetchEmployees,
@@ -149,8 +151,9 @@ function ApplyForm({
   }, [leaveType, startDate, endDate, token]);
 
   const employeeById = new Map(employees.map((item) => [item.id, item]));
-  const firstApproverId = resolveApprovalLeaderId(employee, groups, employees);
-  const upperApproverId = resolveUpperApprovalLeaderId(employee, groups, employees);
+  const autoApproved = isAutoApprovedLeave(employee, groups);
+  const firstApproverId = autoApproved ? null : resolveApprovalLeaderId(employee, groups, employees);
+  const upperApproverId = autoApproved ? null : resolveUpperApprovalLeaderId(employee, groups, employees);
   const firstApprover = firstApproverId != null ? employeeById.get(firstApproverId) ?? null : null;
   const upperApprover = upperApproverId != null ? employeeById.get(upperApproverId) ?? null : null;
   const approvers = [
@@ -199,9 +202,9 @@ function ApplyForm({
       <form onSubmit={handleSubmit} className="bg-white rounded-2xl border border-slate-100 shadow-sm p-6 space-y-5">
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-2">承認者</label>
-          {!firstApprover && !upperApprover ? (
+          {autoApproved ? (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-700">
-              承認者がいないため、申請と同時に自動承認されます。
+              グループ長以上の申請は、承認者不要で即時承認されます。
             </div>
           ) : (
             <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
@@ -379,20 +382,20 @@ function LeavePageContent() {
     );
   };
 
-  // 신청자 본인 + 지정 승인자만 (ADMIN 역할이어도 남의 파트 휴가는 안 보임). 백엔드도 동일하게 제한됨.
-  const visibleRecords = records.filter((r) => r.employeeId === currentEmployee?.id || canViewManagedLeave(r));
+  // 전체 열람 권한과 승인 권한은 별도로 판정한다.
+  const visibleRecords = records.filter((r) => canViewAllLeaves(currentEmployee, groups) || r.employeeId === currentEmployee?.id || canViewManagedLeave(r));
 
   const isOwnLeave = (leave: LeaveDto) =>
     currentEmployee != null && leave.employeeId === currentEmployee.id;
 
   const ownCount = visibleRecords.filter(isOwnLeave).length;
-  const approvalCount = visibleRecords.length - ownCount;
+  const approvalCount = visibleRecords.filter((r) => !isOwnLeave(r) && canViewManagedLeave(r)).length;
   // 承認対象（自分以外の申請）が存在する場合のみ区分タブを表示する
   const hasApprovalScope = approvalCount > 0;
 
   const scopedRecords = visibleRecords.filter((r) => {
     if (scopeFilter === "自分の申請") return isOwnLeave(r);
-    if (scopeFilter === "承認対象") return !isOwnLeave(r);
+    if (scopeFilter === "承認対象") return !isOwnLeave(r) && canViewManagedLeave(r);
     return true;
   });
 

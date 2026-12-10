@@ -70,9 +70,10 @@ public class LeaveService {
         Employee caller = employeeRepository.findByEmployeeNumber(authentication.getName())
                 .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
 
-        // 휴가는 신청자 본인과 지정 승인자(1차/상위)만 열람 가능. ADMIN 역할이어도 전체 열람 불가.
+        boolean viewAll = canViewAllLeaves(caller);
+        // 대표와 영업 조직은 전체 열람 가능하며, 승인 권한은 별도로 검사한다.
         return leaveRepository.findAllByOrderByCreatedAtDesc().stream()
-                .filter(leave -> leave.getEmployeeId().equals(caller.getId()) || isLeaveApprover(leave, caller))
+                .filter(leave -> viewAll || leave.getEmployeeId().equals(caller.getId()) || isLeaveApprover(leave, caller))
                 .map(this::toResponse)
                 .filter(leave -> status == null || status.isBlank() || leave.getStatus().equals(status))
                 .filter(leave -> department == null || department.isBlank() || leave.getDepartment().equals(department))
@@ -109,14 +110,14 @@ public class LeaveService {
                 request.getReason()
         );
         Leave saved = leaveRepository.save(leave);
-        List<Employee> approvalChain = resolveApprovalChain(employee);
-        // 대표 본인의 신청만 자동 승인한다. 조직 설정 오류로 승인자를 찾지 못한 일반 직원의
-        // 신청이 조용히 자동 승인되는 것을 방지한다.
-        if (approvalChain.isEmpty() && isPresident(employee)) {
+        if (isAutoApproved(employee)) {
             saved.updateStatus(STATUS_APPROVED);
-        } else if (approvalChain.isEmpty()) {
-            throw new CustomException(ErrorCode.LEAVE_APPROVER_NOT_CONFIGURED);
+            sendLeaveRequestMail(employee, saved, employee);
         } else {
+            List<Employee> approvalChain = resolveApprovalChain(employee);
+            if (approvalChain.isEmpty()) {
+                throw new CustomException(ErrorCode.LEAVE_APPROVER_NOT_CONFIGURED);
+            }
             sendLeaveRequestMail(employee, saved, approvalChain.get(0));
         }
         return toResponse(saved);
@@ -394,6 +395,29 @@ public class LeaveService {
                 .min(Comparator.comparing(Employee::getId));
     }
 
+    private boolean isAutoApproved(Employee employee) {
+        if (employee == null) return false;
+        String position = normalizeOrganizationLabel(employee.getPosition());
+        return Set.of("代表取締役", "取締役", "専務", "常務", "本部長", "部長", "グループ長")
+                .contains(position)
+                || groupRepository.findAllByOrderByCreatedAtAsc().stream()
+                .anyMatch(group -> employee.getId().equals(group.getLeaderId()));
+    }
+
+    private boolean canViewAllLeaves(Employee employee) {
+        if (isPresident(employee)) return true;
+        if (isSalesDepartment(employee.getDepartment())) return true;
+        List<Group> groups = groupRepository.findAllByOrderByCreatedAtAsc();
+        return groups.stream().anyMatch(group -> isSalesDepartment(group.getName())
+                && (employee.getId().equals(group.getLeaderId())
+                || groupMemberRepository.findByGroupId(group.getId()).stream()
+                .anyMatch(member -> employee.getId().equals(member.getEmployeeId()))));
+    }
+
+    private boolean isSalesDepartment(String department) {
+        return normalizeOrganizationLabel(department).startsWith("営業");
+    }
+
     private boolean isPresident(Employee employee) {
         return employee != null
                 && normalizeOrganizationLabel(employee.getPosition())
@@ -418,9 +442,10 @@ public class LeaveService {
         // 메일 내용은 트랜잭션 안에서 미리 구성하고, 실제 발송은 커밋 후 비동기로 1회만 수행한다.
         // (커밋 전 발송 + 요청 재시도로 인한 중복 발송 방지)
         String to = leader.getEmail();
+        String cc = resolvePresident().map(Employee::getEmail).orElse(null);
         String subject = "【休暇申請】" + employee.getName() + " さん";
         String body = buildLeaveRequestMailBody(employee, leave, leader);
-        runAfterCommit(() -> leaveMailSender.send(to, subject, body));
+        runAfterCommit(() -> leaveMailSender.send(to, cc, subject, body));
     }
 
     /** 트랜잭션이 있으면 커밋 후에, 없으면 즉시 실행한다. */
@@ -450,7 +475,8 @@ public class LeaveService {
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
                 "休暇申請通知",
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-                "承認者      : " + leader.getName(),
+                "承認者      : " + (STATUS_APPROVED.equals(leave.getStatus()) ? "不要（自動承認）" : leader.getName()),
+                "状態        : " + leave.getStatus(),
                 "申請者      : " + employee.getName(),
                 "所属部署    : " + employee.getDepartment(),
                 "休暇種類    : " + leave.getLeaveType(),

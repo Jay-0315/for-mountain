@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  canViewAllLeaves,
   fetchDeptNotices,
   fetchEmployees,
   fetchGroups,
@@ -398,7 +399,6 @@ export default function DashboardPage() {
   const viewer = useMemo(() => resolveViewer(employees), [employees]);
   const employeeById = useMemo(() => new Map(employees.map((employee) => [employee.id, employee])), [employees]);
   const canApproveLeave = (leave: LeaveDto) => {
-    if (viewer.canViewAll) return true;
     if (!viewer.employee) return false;
     const applicant = employeeById.get(leave.employeeId);
     if (leave.status === "待機中") {
@@ -426,7 +426,7 @@ export default function DashboardPage() {
   const effectiveDepartment = viewer.canViewAll ? "全部門" : viewer.employee?.department ?? "全部門";
 
   const visibleLeaves = leaderMemberIds === undefined ? [] : leaves.filter((leave) => {
-    if (effectiveDepartment === "全部門") return true;
+    if (canViewAllLeaves(viewer.employee, groups)) return true;
     return leave.employeeId === viewer.employee?.id || canApproveLeave(leave);
   });
 

@@ -25,7 +25,7 @@ public class LeaveMailSender {
     private String mailFrom;
 
     @Async
-    public void send(String to, String subject, String body) {
+    public void send(String to, String cc, String subject, String body) {
         if (to == null || to.isBlank()) {
             return;
         }
@@ -35,6 +35,9 @@ public class LeaveMailSender {
                 message.setFrom(mailFrom);
             }
             message.setTo(to);
+            if (cc != null && !cc.isBlank() && !cc.equalsIgnoreCase(to)) {
+                message.setCc(cc);
+            }
             message.setSubject(subject);
             message.setText(body);
             mailSender.send(message);

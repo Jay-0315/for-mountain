@@ -21,6 +21,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.net.URLEncoder;
+import java.net.URI;
 
 @Component
 @Slf4j
@@ -85,8 +87,7 @@ public class LineWorksDirectoryClient {
         if (!hasText(orgUnitId)) {
             return List.of();
         }
-        JsonNode response = apiGet("/orgunits/" + orgUnitId + "/members");
-        JsonNode items = firstArray(response, "members", "users");
+        List<JsonNode> items = fetchPaged("/orgunits/" + orgUnitId + "/members", "members");
         List<LineWorksOrgUnitMember> members = new ArrayList<>();
         for (JsonNode item : items) {
             members.add(new LineWorksOrgUnitMember(
@@ -103,8 +104,11 @@ public class LineWorksDirectoryClient {
         List<JsonNode> results = new ArrayList<>();
         String cursor = null;
         do {
-            String requestPath = cursor == null ? path : path + "?cursor=" + cursor;
+            String requestPath = cursor == null ? path : path + "?cursor=" + URLEncoder.encode(cursor, StandardCharsets.UTF_8);
             JsonNode response = apiGet(requestPath);
+            if (response == null || (!response.path(arrayField).isArray() && !response.path("items").isArray())) {
+                throw new IllegalStateException("Invalid LINE WORKS directory response: " + path);
+            }
             JsonNode items = firstArray(response, arrayField, "items");
             for (JsonNode item : items) {
                 results.add(item);
@@ -119,7 +123,7 @@ public class LineWorksDirectoryClient {
 
     private JsonNode apiGet(String path) {
         return apiClient.get()
-                .uri(apiBaseUrl + path)
+                .uri(URI.create(apiBaseUrl + path))
                 .headers(headers -> headers.setBearerAuth(getAccessToken()))
                 .retrieve()
                 .body(JsonNode.class);
@@ -181,22 +185,30 @@ public class LineWorksDirectoryClient {
     private LineWorksUser toUser(JsonNode node) {
         String email = text(node, "email");
         if (!hasText(email)) {
-            email = text(firstArray(node, "emails"), "email", "address");
+            email = text(primaryItem(firstArray(node, "emails")), "email", "address");
         }
         String name = text(node, "userName", "name", "displayName");
         if (!hasText(name)) {
             JsonNode userName = node.path("userName");
             name = text(userName, "lastName") + text(userName, "firstName");
         }
+        JsonNode organization = primaryItem(firstArray(node, "organizations"));
+        JsonNode orgUnits = firstArray(organization, "orgUnits");
+        if (orgUnits.isEmpty()) orgUnits = firstArray(node, "orgUnits");
+        JsonNode primaryOrgUnit = primaryItem(orgUnits);
+        String position = text(primaryOrgUnit, "positionName");
+        if (!hasText(position)) position = text(node.path("position"), "positionName", "name");
+        String phoneticName = text(node.path("userName"), "phoneticLastName")
+                + text(node.path("userName"), "phoneticFirstName");
         return new LineWorksUser(
                 text(node, "userId"),
                 text(node, "userExternalKey"),
                 text(node, "loginId"),
                 email,
                 name,
-                text(node, "phoneticName", "phoneticLastName"),
-                text(node.path("position"), "positionName", "name"),
-                text(firstArray(node, "orgUnits"), "orgUnitId"),
+                phoneticName,
+                position,
+                text(primaryOrgUnit, "orgUnitId"),
                 resolveUserStatus(node)
         );
     }
@@ -207,14 +219,24 @@ public class LineWorksDirectoryClient {
                 text(node, "orgUnitExternalKey"),
                 text(node, "orgUnitName", "name"),
                 text(node, "parentOrgUnitId"),
-                text(node.path("manager"), "userId")
+                text(node.path("manager"), "userId"),
+                text(node, "description"),
+                node.path("displayOrder").asInt(0)
         );
     }
 
     private String resolveUserStatus(JsonNode node) {
         if (node.path("isDeleted").asBoolean(false)) return "退職";
-        if (node.path("isSuspended").asBoolean(false)) return "休職";
+        if (node.path("isSuspended").asBoolean(false)
+                || node.path("leaveOfAbsence").path("isLeaveOfAbsence").asBoolean(false)) return "休職";
         return "在籍";
+    }
+
+    private JsonNode primaryItem(JsonNode items) {
+        for (JsonNode item : items) {
+            if (item.path("primary").asBoolean(false)) return item;
+        }
+        return items.path(0);
     }
 
     private JsonNode firstArray(JsonNode node, String... names) {

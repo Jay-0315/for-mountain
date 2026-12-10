@@ -18,7 +18,12 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import com.mountain.for_mountain.common.CustomException;
+import com.mountain.for_mountain.domain.leave.dto.LeaveCreateRequest;
+import com.mountain.for_mountain.domain.leave.model.entity.Leave;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 
 @ExtendWith(MockitoExtension.class)
 class LeaveServiceTest {
@@ -147,6 +152,89 @@ class LeaveServiceTest {
         List<Employee> chain = ReflectionTestUtils.invokeMethod(leaveService, "resolveApprovalChain", president);
 
         assertThat(chain).isEmpty();
+    }
+
+    @Test
+    void groupLeaderApplicationIsApprovedImmediatelyAndPresidentIsCopied() {
+        Employee applicant = employee(1L, "leader");
+        Employee president = employee(2L, "president", "代表取締役");
+        Group group = Group.create("department", "", applicant.getId(), null, null, false);
+        when(groupRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(group));
+        when(employeeRepository.findByEmployeeNumber("leader")).thenReturn(Optional.of(applicant));
+        when(employeeRepository.findById(1L)).thenReturn(Optional.of(applicant));
+        when(employeeRepository.findFirstByPositionAndStatusOrderByIdAsc("代表取締役", "在籍"))
+                .thenReturn(Optional.of(president));
+        when(leaveRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var response = leaveService.create(request(), new UsernamePasswordAuthenticationToken("leader", ""));
+
+        assertThat(response.getStatus()).isEqualTo("承認");
+        verify(leaveMailSender).send(eq(applicant.getEmail()), eq(president.getEmail()), anyString(), contains("不要（自動承認）"));
+    }
+
+    @Test
+    void ordinaryApplicationRemainsPendingAndPresidentIsCopied() {
+        Employee applicant = employee(1L, "applicant");
+        Employee leader = employee(2L, "leader");
+        Employee president = employee(3L, "president", "代表取締役");
+        Group group = Group.create("department", "", 2L, null, null, false);
+        ReflectionTestUtils.setField(group, "id", 10L);
+        when(groupRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(group));
+        when(groupRepository.findByName("department")).thenReturn(Optional.of(group));
+        when(employeeRepository.findByEmployeeNumber("applicant")).thenReturn(Optional.of(applicant));
+        when(employeeRepository.findById(1L)).thenReturn(Optional.of(applicant));
+        when(employeeRepository.findById(2L)).thenReturn(Optional.of(leader));
+        when(employeeRepository.findFirstByPositionAndStatusOrderByIdAsc("代表取締役", "在籍"))
+                .thenReturn(Optional.of(president));
+        when(leaveRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var response = leaveService.create(request(), new UsernamePasswordAuthenticationToken("applicant", ""));
+
+        assertThat(response.getStatus()).isEqualTo("待機中");
+        verify(leaveMailSender).send(eq(leader.getEmail()), eq(president.getEmail()), anyString(), anyString());
+    }
+
+    @Test
+    void salesCanReadAllLeavesButCannotApproveAnUnassignedApplication() {
+        Employee sales = employee(1L, "sales");
+        ReflectionTestUtils.setField(sales, "department", "営業１グループ");
+        Employee applicant = employee(2L, "applicant");
+        Employee leader = employee(3L, "leader");
+        Group group = Group.create("department", "", leader.getId(), null, null, false);
+        ReflectionTestUtils.setField(group, "id", 10L);
+        Leave leave = Leave.create(2L, "代休", LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 14), 1.0, "私用");
+        when(employeeRepository.findByEmployeeNumber("sales")).thenReturn(Optional.of(sales));
+        when(employeeRepository.findById(2L)).thenReturn(Optional.of(applicant));
+        when(leaveRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(leave));
+        var authentication = new UsernamePasswordAuthenticationToken("sales", "");
+
+        assertThat(leaveService.getList(null, null, authentication)).hasSize(1);
+
+        when(leaveRepository.findById(100L)).thenReturn(Optional.of(leave));
+        when(groupRepository.findByName("department")).thenReturn(Optional.of(group));
+        when(employeeRepository.findById(3L)).thenReturn(Optional.of(leader));
+        assertThatThrownBy(() -> leaveService.updateStatus(100L, "承認", null, authentication))
+                .isInstanceOf(CustomException.class);
+        assertThat(leave.getStatus()).isEqualTo("待機中");
+    }
+
+    @Test
+    void ordinaryEmployeeWithoutApproverIsNotAutomaticallyApproved() {
+        Employee applicant = employee(1L, "applicant");
+        when(employeeRepository.findByEmployeeNumber("applicant")).thenReturn(Optional.of(applicant));
+        when(leaveRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        assertThatThrownBy(() -> leaveService.create(request(), new UsernamePasswordAuthenticationToken("applicant", "")))
+                .isInstanceOf(CustomException.class);
+        verifyNoInteractions(leaveMailSender);
+    }
+
+    private LeaveCreateRequest request() {
+        LeaveCreateRequest request = new LeaveCreateRequest();
+        ReflectionTestUtils.setField(request, "leaveType", "代休");
+        ReflectionTestUtils.setField(request, "startDate", "2026-12-14");
+        ReflectionTestUtils.setField(request, "endDate", "2026-12-14");
+        ReflectionTestUtils.setField(request, "reason", "私用");
+        return request;
     }
 
     private Employee employee(Long id, String employeeNumber) {

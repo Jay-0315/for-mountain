@@ -170,6 +170,7 @@ public class AccountManagementService {
     }
 
     public String resolveRole(String position, String department) {
+        if (position == null || position.isBlank()) return "USER";
         if ("営業１グループ".equals(department)) return "ADMIN";
         return "主任".equals(position) || "社員".equals(position) ? "USER" : "ADMIN";
     }
