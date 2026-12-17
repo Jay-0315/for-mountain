@@ -77,19 +77,39 @@ class LeaveServiceTest {
     }
 
     @Test
-    void upperApproverIsLastOfThreeLevelChain() {
-        Employee applicant = employee(1L, "applicant");
-        Employee manager = employee(2L, "manager");
-        Employee head = employee(3L, "head");
-        Employee president = employee(4L, "president");
-        group(10L, "department", manager.getId(), 20L, false);
-        group(20L, "division", head.getId(), 30L, false);
-        group(30L, "company", president.getId(), null, false);
+    void upperApproverIsNextLevelLeaderNotTopOfOrganization() {
+        // 開発Part2(丁) → 技術グループ(申) → SI事業部(洪): 상위 승인자는 그룹장(申)
+        employee(1L, "applicant");
+        employee(2L, "part-leader");
+        employee(3L, "group-leader");
+        employee(4L, "division-head");
+        group(10L, "department", 2L, 20L, false);
+        group(20L, "group", 3L, 30L, false);
+        group(30L, "division", 4L, null, false);
 
-        assertThat(chainOf(applicant)).containsExactly(manager, head, president);
+        assertThat(approversOf(1L)).containsExactly(2L, 3L);
         LeaveResponse response = leaveService.create(request(), auth("applicant"));
         assertThat(response.getFirstApproverId()).isEqualTo(2L);
-        assertThat(response.getUpperApproverId()).isEqualTo(4L);
+        assertThat(response.getUpperApproverId()).isEqualTo(3L);
+    }
+
+    @Test
+    void sameLeaderForPartAndGroupNeedsOnlyOneApproval() {
+        // 開発Part1 파트장 = 技術グループ 그룹장(申) → 한 번 승인으로 끝
+        employee(1L, "applicant");
+        employee(3L, "part-and-group-leader");
+        employee(4L, "division-head");
+        group(10L, "department", 3L, 20L, false);
+        group(20L, "group", 3L, 30L, false);
+        group(30L, "division", 4L, null, false);
+
+        assertThat(approversOf(1L)).containsExactly(3L, null);
+        LeaveResponse created = leaveService.create(request(), auth("applicant"));
+        assertThat(created.getUpperApproverId()).isNull();
+        Leave saved = leaveRepositorySaved();
+        when(leaveRepository.findById(100L)).thenReturn(Optional.of(saved));
+        leaveService.updateStatus(created.getId(), "承認", null, auth("part-and-group-leader"));
+        assertThat(saved.getStatus()).isEqualTo("承認");
     }
 
     @Test
@@ -99,7 +119,7 @@ class LeaveServiceTest {
         employee(3L, "president", "代表取締役");
         group(10L, "department", manager.getId(), null, false);
 
-        assertThat(chainOf(applicant)).containsExactly(manager);
+        assertThat(approversOf(1L)).containsExactly(manager.getId(), null);
     }
 
     @Test
@@ -109,7 +129,7 @@ class LeaveServiceTest {
         Employee manager = employee(2L, "manager", "課長");
         group(10L, "開発Part2", manager.getId(), null, false);
 
-        assertThat(chainOf(applicant)).containsExactly(manager);
+        assertThat(approversOf(applicant.getId())).containsExactly(manager.getId(), null);
     }
 
     @Test
@@ -124,7 +144,7 @@ class LeaveServiceTest {
         when(groupMemberRepository.findByEmployeeId(1L))
                 .thenReturn(List.of(GroupMember.of(20L, 1L), GroupMember.of(10L, 1L)));
 
-        assertThat(chainOf(applicant)).containsExactly(teamLeader, divisionHead);
+        assertThat(approversOf(applicant.getId())).containsExactly(teamLeader.getId(), divisionHead.getId());
     }
 
     @Test
@@ -134,7 +154,7 @@ class LeaveServiceTest {
         group(10L, "department", null, 20L, false);
         group(20L, "parent", manager.getId(), null, false);
 
-        assertThat(chainOf(applicant)).containsExactly(manager);
+        assertThat(approversOf(applicant.getId())).containsExactly(manager.getId(), null);
     }
 
     @Test
@@ -145,7 +165,7 @@ class LeaveServiceTest {
         group(10L, "department", applicant.getId(), 20L, false);
         group(20L, "parent", 2L, null, true);
 
-        assertThat(chainOf(applicant)).containsExactly(president);
+        assertThat(approversOf(applicant.getId())).containsExactly(president.getId(), null);
     }
 
     @Test
@@ -153,7 +173,7 @@ class LeaveServiceTest {
         Employee president = employee(1L, "president", "代表取締役");
         group(10L, "department", president.getId(), null, true);
 
-        assertThat(chainOf(president)).isEmpty();
+        assertThat(approversOf(president.getId())).containsExactly(null, null);
     }
 
     // ───── 신청 ─────
@@ -321,23 +341,31 @@ class LeaveServiceTest {
 
     // ───── helpers ─────
 
-    private List<Employee> chainOf(Employee applicant) {
+    /** [1차 승인자 ID, 상위 승인자 ID] */
+    private List<Long> approversOf(Long applicantId) {
+        Employee applicant = employees.stream().filter(e -> e.getId().equals(applicantId)).findFirst().orElseThrow();
         Object org = ReflectionTestUtils.invokeMethod(leaveService, "loadOrg");
-        Object chain = Arrays.stream(LeaveService.class.getDeclaredMethods())
-                .filter(m -> m.getName().equals("resolveApprovalChain"))
-                .findFirst()
-                .map(m -> {
-                    try {
-                        m.setAccessible(true);
-                        return m.invoke(leaveService, applicant, org);
-                    } catch (ReflectiveOperationException e) {
-                        throw new IllegalStateException(e);
-                    }
-                })
-                .orElseThrow();
-        @SuppressWarnings("unchecked")
-        List<Employee> result = (List<Employee>) chain;
-        return result;
+        try {
+            var method = Arrays.stream(LeaveService.class.getDeclaredMethods())
+                    .filter(m -> m.getName().equals("resolveApprovers"))
+                    .findFirst()
+                    .orElseThrow();
+            method.setAccessible(true);
+            Object ids = method.invoke(leaveService, applicant, org);
+            var first = ids.getClass().getDeclaredMethod("first");
+            var upper = ids.getClass().getDeclaredMethod("upper");
+            first.setAccessible(true);
+            upper.setAccessible(true);
+            return Arrays.asList((Long) first.invoke(ids), (Long) upper.invoke(ids));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Leave leaveRepositorySaved() {
+        var captor = org.mockito.ArgumentCaptor.forClass(Leave.class);
+        verify(leaveRepository, atLeastOnce()).save(captor.capture());
+        return captor.getValue();
     }
 
     private Leave pendingLeave(Long applicantId, Long firstApproverId, Long upperApproverId) {

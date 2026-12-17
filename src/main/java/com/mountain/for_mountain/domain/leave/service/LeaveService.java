@@ -94,7 +94,7 @@ public class LeaveService {
         if (isAutoApproved(caller, org)) {
             return new LeaveApproverPreviewResponse(true, null, null);
         }
-        ApproverIds ids = ApproverIds.of(resolveApprovalChain(caller, org));
+        ApproverIds ids = resolveApprovers(caller, org);
         return new LeaveApproverPreviewResponse(
                 false,
                 toApproverSummary(org.employee(ids.first())),
@@ -124,7 +124,7 @@ public class LeaveService {
 
         Org org = loadOrg();
         boolean autoApproved = isAutoApproved(employee, org);
-        ApproverIds approvers = ApproverIds.of(resolveApprovalChain(employee, org));
+        ApproverIds approvers = resolveApprovers(employee, org);
         if (!autoApproved && approvers.first() == null) {
             throw new CustomException(ErrorCode.LEAVE_APPROVER_NOT_CONFIGURED);
         }
@@ -241,7 +241,7 @@ public class LeaveService {
             if (leave.hasAssignedApprovers()) continue;
             Employee applicant = org.employeesById().get(leave.getEmployeeId());
             if (applicant == null) continue;
-            ApproverIds approvers = ApproverIds.of(resolveApprovalChain(applicant, org));
+            ApproverIds approvers = resolveApprovers(applicant, org);
             if (approvers.first() == null) continue;
             leave.assignApprovers(approvers.first(), approvers.upper());
             assigned++;
@@ -273,40 +273,45 @@ public class LeaveService {
             return new ApproverIds(leave.getFirstApproverId(), leave.getUpperApproverId());
         }
         Employee applicant = org.employeesById().get(leave.getEmployeeId());
-        return applicant == null ? ApproverIds.NONE : ApproverIds.of(resolveApprovalChain(applicant, org));
+        return applicant == null ? ApproverIds.NONE : resolveApprovers(applicant, org);
     }
 
     // ───────────────────────── 조직도 → 승인 라인 ─────────────────────────
 
     /**
-     * 신청자의 소속 그룹부터 상위 그룹으로 올라가며 승인자(각 그룹 리더)를 순서대로 모은다.
-     * 신청자 본인이 리더인 그룹과 승인 제외 그룹(例: 本部)은 건너뛴다.
-     * 조직에서 승인자를 찾지 못한 경우에만 대표를 대체 승인자로 추가한다.
+     * 승인자 결정.
+     * 신청자의 소속 그룹부터 상위로 올라가며 리더가 있는 그룹을 찾는다
+     * (신청자 본인이 리더인 그룹과 승인 제외 그룹(例: 本部)은 건너뛴다).
+     * - 1차 승인자: 처음 만나는 리더 (例: 파트장)
+     * - 상위 승인자: 그 다음 단계에서 만나는 리더 (例: 그룹장).
+     *   1차 승인자와 같은 사람이면 상위 승인 없이 1단계로 끝난다.
+     * 조직에서 승인자를 찾지 못한 경우에만 대표를 1차 승인자로 한다.
      */
-    private List<Employee> resolveApprovalChain(Employee applicant, Org org) {
-        List<Employee> chain = new ArrayList<>();
+    private ApproverIds resolveApprovers(Employee applicant, Org org) {
         if (applicant == null) {
-            return chain;
+            return ApproverIds.NONE;
         }
+        Long first = null;
         Group group = resolveApplicantGroup(applicant, org).orElse(null);
         Set<Long> visitedGroups = new HashSet<>();
         while (group != null && visitedGroups.add(group.getId())) {
-            if (!Boolean.TRUE.equals(group.getExcludeFromApproval()) && group.getLeaderId() != null) {
-                Employee leader = org.employeesById().get(group.getLeaderId());
-                if (leader != null
-                        && !leader.getId().equals(applicant.getId())
-                        && chain.stream().noneMatch(e -> e.getId().equals(leader.getId()))) {
-                    chain.add(leader);
+            Long leaderId = Boolean.TRUE.equals(group.getExcludeFromApproval()) ? null : group.getLeaderId();
+            if (leaderId != null && !leaderId.equals(applicant.getId()) && org.employeesById().containsKey(leaderId)) {
+                if (first == null) {
+                    first = leaderId;
+                } else {
+                    return new ApproverIds(first, leaderId.equals(first) ? null : leaderId);
                 }
             }
             group = group.getParentGroupId() == null ? null : org.groupsById().get(group.getParentGroupId());
         }
-        if (chain.isEmpty()) {
-            resolvePresident(org)
-                    .filter(president -> !president.getId().equals(applicant.getId()))
-                    .ifPresent(chain::add);
+        if (first != null) {
+            return new ApproverIds(first, null);
         }
-        return chain;
+        return resolvePresident(org)
+                .filter(president -> !president.getId().equals(applicant.getId()))
+                .map(president -> new ApproverIds(president.getId(), null))
+                .orElse(ApproverIds.NONE);
     }
 
     /**
@@ -424,16 +429,9 @@ public class LeaveService {
         }
     }
 
-    /** 1차 승인자 = 체인의 첫 번째, 상위 승인자 = 체인의 마지막(체인이 2명 이상일 때만). */
+    /** 1차 승인자와 상위 승인자(1단계 승인이면 null). */
     private record ApproverIds(Long first, Long upper) {
         static final ApproverIds NONE = new ApproverIds(null, null);
-
-        static ApproverIds of(List<Employee> chain) {
-            if (chain.isEmpty()) return NONE;
-            Long first = chain.get(0).getId();
-            Long upper = chain.size() < 2 ? null : chain.get(chain.size() - 1).getId();
-            return new ApproverIds(first, upper);
-        }
 
         boolean contains(Long employeeId) {
             return employeeId != null && (employeeId.equals(first) || employeeId.equals(upper));
