@@ -58,6 +58,24 @@ ALTER TABLE `groups`
   ADD UNIQUE KEY uk_groups_line_works_external_key (line_works_external_key);
 ```
 
+Leave approver snapshot and approval-exclusion memory (required before deploying the approver changes):
+
+```sql
+ALTER TABLE leaves
+  ADD COLUMN first_approver_id BIGINT NULL,
+  ADD COLUMN upper_approver_id BIGINT NULL;
+
+CREATE TABLE approval_exclusions (
+  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  line_works_org_unit_id VARCHAR(100) NULL,
+  group_name VARCHAR(50) NOT NULL,
+  created_at DATETIME(6) NOT NULL,
+  updated_at DATETIME(6) NOT NULL
+);
+```
+
+Existing leave requests get approvers filled from the current organization once at startup.
+
 ## Mapping Rules
 
 - Existing employees are matched by LINE WORKS user ID, external key, employee number, or email. Their internal ID and employee number remain stable.
@@ -68,7 +86,7 @@ ALTER TABLE `groups`
 - Groups are matched by orgunit ID, external key, or normalized name. New groups are created. Names, descriptions, display order, parent groups, leaders, and all direct memberships (including secondary memberships) follow LINE WORKS.
 - Every member page is fetched. Leadership comes from members with `isManager=true`; absence of a manager clears the old leader.
 - Groups absent from LINE WORKS, including local-only groups, and their membership links are removed. This also removes linked groups deleted remotely.
-- Colors and `excludeFromApproval` remain managed locally.
+- Colors and `excludeFromApproval` remain managed locally. Exclusions are also remembered in `approval_exclusions` (by orgunit ID, then by normalized name once that orgunit no longer exists), so a group that is deleted and recreated by sync, or renamed, keeps its exclusion. Unsetting the flag in the admin screen forgets it.
 - Scheduled and manual sync both run through the same transactional service. Invalid API payloads abort the transaction.
 - Use the comparison action after syncing to inspect remaining field differences, skipped memberships, and unmatched employees. The comparison includes cleared remote values.
 
@@ -76,4 +94,7 @@ ALTER TABLE `groups`
 
 - New leave requests from a registered group leader or a senior position (`グループ長`, `部長`, `本部長`, `常務`, `専務`, `取締役`, `代表取締役`) are approved immediately. Ordinary employees still require a configured approver. Existing pending requests keep the normal approval flow.
 - Request notifications copy the active `代表取締役`. Automatically approved requests notify the applicant and copy the president. If the president is already the recipient, no duplicate CC is added.
+- Approvers are fixed when a request is submitted (`leaves.first_approver_id`, `upper_approver_id`). Later organization changes from sync do not move existing requests to a different approver; only new requests use the new organization.
+- The applicant's group is the group named after their department; if no group matches, their direct group membership is used (the lowest group when they belong to several in one line).
+- The server decides visibility and approval permission and returns them as `assignedToMe` and `canAct` on each leave; the frontend does not recompute the approval chain.
 - The president and employees whose primary department or direct group membership starts with `営業` can read all leave requests. This read permission does not grant approval permission; only the designated approver can act.

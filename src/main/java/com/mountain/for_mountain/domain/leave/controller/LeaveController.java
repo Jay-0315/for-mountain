@@ -1,5 +1,6 @@
 package com.mountain.for_mountain.domain.leave.controller;
 
+import com.mountain.for_mountain.domain.leave.dto.LeaveApproverPreviewResponse;
 import com.mountain.for_mountain.domain.leave.dto.LeaveCreateRequest;
 import com.mountain.for_mountain.domain.leave.dto.LeaveResponse;
 import com.mountain.for_mountain.domain.leave.dto.LeaveStatusUpdateRequest;
@@ -34,6 +35,12 @@ public class LeaveController {
             Authentication authentication
     ) {
         return ResponseEntity.ok(leaveService.getList(status, department, authentication));
+    }
+
+    @Operation(summary = "Preview approvers for my next leave request", security = @SecurityRequirement(name = "bearerAuth"))
+    @GetMapping("/approvers/me")
+    public ResponseEntity<LeaveApproverPreviewResponse> previewApprovers(Authentication authentication) {
+        return ResponseEntity.ok(leaveService.previewApprovers(authentication));
     }
 
     @Operation(summary = "Create leave", security = @SecurityRequirement(name = "bearerAuth"))

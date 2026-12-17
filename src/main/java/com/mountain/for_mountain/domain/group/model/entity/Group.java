@@ -92,6 +92,11 @@ public class Group {
         this.updatedAt = LocalDateTime.now();
     }
 
+    public void updateApprovalExclusion(boolean excludeFromApproval) {
+        this.excludeFromApproval = excludeFromApproval;
+        this.updatedAt = LocalDateTime.now();
+    }
+
     public void clearLeader() {
         this.leaderId = null;
         this.updatedAt = LocalDateTime.now();

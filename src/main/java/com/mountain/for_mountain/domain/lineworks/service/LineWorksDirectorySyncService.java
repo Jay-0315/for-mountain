@@ -6,6 +6,7 @@ import com.mountain.for_mountain.domain.group.model.entity.Group;
 import com.mountain.for_mountain.domain.group.repository.GroupRepository;
 import com.mountain.for_mountain.domain.group.repository.GroupMemberRepository;
 import com.mountain.for_mountain.domain.group.model.entity.GroupMember;
+import com.mountain.for_mountain.domain.group.service.ApprovalExclusionRegistry;
 import com.mountain.for_mountain.domain.lineworks.client.LineWorksDirectoryClient;
 import com.mountain.for_mountain.domain.lineworks.dto.LineWorksDirectoryCompareResponse;
 import com.mountain.for_mountain.domain.lineworks.dto.LineWorksSyncResponse;
@@ -35,6 +36,7 @@ public class LineWorksDirectorySyncService {
     private final EmployeeRepository employeeRepository;
     private final GroupRepository groupRepository;
     private final GroupMemberRepository groupMemberRepository;
+    private final ApprovalExclusionRegistry approvalExclusionRegistry;
 
     @Transactional
     public LineWorksSyncResponse syncDirectory() {
@@ -53,6 +55,8 @@ public class LineWorksDirectorySyncService {
         SyncCounter groupCounter = linkGroups(orgUnits);
         SyncCounter membershipCounter = syncGroupMembers(orgUnits);
         removeObsoleteGroups(orgUnits);
+        // 그룹이 삭제·재생성돼도 승인 제외 설정(例: 本部)이 풀리지 않도록 복원한다.
+        approvalExclusionRegistry.restore(groupRepository.findAllByOrderByCreatedAtAsc());
 
         return new LineWorksSyncResponse(
                 true,

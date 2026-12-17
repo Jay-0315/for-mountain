@@ -4,17 +4,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState, useEffect, useCallback } from "react";
 import {
   calcLeaveDays,
-  canViewAllLeaves,
-  isAutoApprovedLeave,
   cancelLeave,
   createLeave,
   fetchEmployees,
-  fetchGroups,
   fetchLeaves,
-  resolveApprovalLeaderId,
-  resolveUpperApprovalLeaderId,
+  fetchMyLeaveApprovers,
   type EmployeeDto,
-  type GroupDto,
+  type LeaveApproverPreviewDto,
   type LeaveDto,
   updateLeaveStatus,
 } from "@/lib/api";
@@ -93,8 +89,6 @@ function LeaveBalanceSummary({ pools }: { pools: LeavePool[] }) {
 
 function ApplyForm({
   employee,
-  employees,
-  groups,
   myPools,
   onDone,
   onCancel,
@@ -102,8 +96,6 @@ function ApplyForm({
   initialEndDate,
 }: {
   employee: EmployeeDto | null;
-  employees: EmployeeDto[];
-  groups: GroupDto[];
   myPools: LeavePool[];
   onDone: () => void;
   onCancel: () => void;
@@ -150,15 +142,16 @@ function ApplyForm({
     return () => clearTimeout(timer);
   }, [leaveType, startDate, endDate, token]);
 
-  const employeeById = new Map(employees.map((item) => [item.id, item]));
-  const autoApproved = isAutoApprovedLeave(employee, groups);
-  const firstApproverId = autoApproved ? null : resolveApprovalLeaderId(employee, groups, employees);
-  const upperApproverId = autoApproved ? null : resolveUpperApprovalLeaderId(employee, groups, employees);
-  const firstApprover = firstApproverId != null ? employeeById.get(firstApproverId) ?? null : null;
-  const upperApprover = upperApproverId != null ? employeeById.get(upperApproverId) ?? null : null;
+  // 승인자는 서버가 조직도로 계산한 값을 그대로 표시한다.
+  const [approverPreview, setApproverPreview] = useState<LeaveApproverPreviewDto | null>(null);
+  useEffect(() => {
+    if (!token) return;
+    fetchMyLeaveApprovers(token).then(setApproverPreview).catch(() => setApproverPreview(null));
+  }, [token]);
+  const autoApproved = approverPreview?.autoApproved ?? false;
   const approvers = [
-    { label: "承認者", employee: firstApprover },
-    { label: "上位承認者", employee: upperApprover },
+    { label: "承認者", employee: approverPreview?.firstApprover ?? null },
+    { label: "上位承認者", employee: approverPreview?.upperApprover ?? null },
   ];
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -300,7 +293,6 @@ function LeavePageContent() {
   const searchParams = useSearchParams();
   const [records, setRecords]           = useState<LeaveDto[]>([]);
   const [employees, setEmployees]       = useState<EmployeeDto[]>([]);
-  const [groups, setGroups]             = useState<GroupDto[]>([]);
   const [loading, setLoading]           = useState(true);
   const [token, setToken]               = useState("");
   const [showModal, setShowModal]       = useState(false);
@@ -323,13 +315,11 @@ function LeavePageContent() {
     setLoading(true);
     try {
       const token = sessionStorage.getItem("admin_token") ?? "";
-      const [leaves, employees, groups] = await Promise.all([fetchLeaves(undefined, token), fetchEmployees(token), fetchGroups(token)]);
+      const [leaves, employees] = await Promise.all([fetchLeaves(undefined, token), fetchEmployees(token)]);
       setRecords(leaves);
       setEmployees(employees);
-      setGroups(groups);
     } catch {
       setRecords([]);
-      setGroups([]);
     } finally {
       setLoading(false);
     }
@@ -356,34 +346,10 @@ function LeavePageContent() {
       )
     : [];
 
-  const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
-  const canViewManagedLeave = (leave: LeaveDto) => {
-    if (!currentEmployee) return false;
-    const applicant = employeeById.get(leave.employeeId);
-    return (
-      resolveApprovalLeaderId(applicant, groups, employees) === currentEmployee.id
-      || resolveUpperApprovalLeaderId(applicant, groups, employees) === currentEmployee.id
-    );
-  };
-
-  const canApproveLeave = (leave: LeaveDto) => {
-    // 각 단계의 지정 승인자만 승인/거부 가능 (ADMIN 역할이어도 우회 불가).
-    if (!currentEmployee) return false;
-    const applicant = employeeById.get(leave.employeeId);
-    if (leave.status === "待機中") {
-      return resolveApprovalLeaderId(applicant, groups, employees) === currentEmployee.id;
-    }
-    if (leave.status === "上位承認待ち") {
-      return resolveUpperApprovalLeaderId(applicant, groups, employees) === currentEmployee.id;
-    }
-    return (
-      resolveApprovalLeaderId(applicant, groups, employees) === currentEmployee.id
-      || resolveUpperApprovalLeaderId(applicant, groups, employees) === currentEmployee.id
-    );
-  };
-
-  // 전체 열람 권한과 승인 권한은 별도로 판정한다.
-  const visibleRecords = records.filter((r) => canViewAllLeaves(currentEmployee, groups) || r.employeeId === currentEmployee?.id || canViewManagedLeave(r));
+  // 열람 범위와 승인 권한은 서버가 판정한다 (승인자는 신청 시점에 확정되어 조직 변경에 영향받지 않음).
+  const canViewManagedLeave = (leave: LeaveDto) => leave.assignedToMe === true;
+  const canApproveLeave = (leave: LeaveDto) => leave.canAct === true;
+  const visibleRecords = records;
 
   const isOwnLeave = (leave: LeaveDto) =>
     currentEmployee != null && leave.employeeId === currentEmployee.id;
@@ -444,8 +410,6 @@ function LeavePageContent() {
   if (view === "apply") {
     return (
       <ApplyForm employee={currentEmployee}
-        employees={employees}
-        groups={groups}
         myPools={myPools}
         initialStartDate={prefilledStartDate}
         initialEndDate={prefilledEndDate}

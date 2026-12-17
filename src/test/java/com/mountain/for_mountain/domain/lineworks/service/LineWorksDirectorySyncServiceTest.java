@@ -5,6 +5,7 @@ import com.mountain.for_mountain.domain.employee.repository.EmployeeRepository;
 import com.mountain.for_mountain.domain.group.model.entity.Group;
 import com.mountain.for_mountain.domain.group.repository.GroupMemberRepository;
 import com.mountain.for_mountain.domain.group.repository.GroupRepository;
+import com.mountain.for_mountain.domain.group.service.ApprovalExclusionRegistry;
 import com.mountain.for_mountain.domain.lineworks.client.LineWorksDirectoryClient;
 import com.mountain.for_mountain.domain.lineworks.model.*;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ class LineWorksDirectorySyncServiceTest {
     @Mock EmployeeRepository employees;
     @Mock GroupRepository groups;
     @Mock GroupMemberRepository members;
+    @Mock ApprovalExclusionRegistry approvalExclusions;
 
     @Test
     void syncClearsRemovedAssignmentsRefreshesKeysAndConvergesWithComparison() {
@@ -46,7 +48,7 @@ class LineWorksDirectorySyncServiceTest {
         when(employees.findByLineWorksUserId("u1")).thenReturn(Optional.of(employee));
         when(groups.findByLineWorksOrgUnitId("team")).thenReturn(Optional.of(group));
         when(groups.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(group, removed));
-        var service = new LineWorksDirectorySyncService(client, employees, groups, members);
+        var service = new LineWorksDirectorySyncService(client, employees, groups, members, approvalExclusions);
 
         service.syncDirectory();
 
@@ -63,6 +65,7 @@ class LineWorksDirectorySyncServiceTest {
         assertThat(group.getExcludeFromApproval()).isTrue();
         verify(groups).deleteAll(List.of(removed));
         verify(members).deleteByGroupId(10L);
+        verify(approvalExclusions).restore(anyList());
 
         when(groups.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(group));
         when(employees.findAllByOrderByJoinDateDesc()).thenReturn(List.of(employee));

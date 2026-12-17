@@ -469,91 +469,6 @@ export function resolveLeaderMemberIds(groups: GroupDto[], employeeId: number): 
   return Array.from(allIds);
 }
 
-export function isAutoApprovedLeave(
-  employee: Pick<EmployeeDto, "id" | "position"> | null | undefined,
-  groups: GroupDto[]
-): boolean {
-  if (!employee) return false;
-  return ["代表取締役", "取締役", "専務", "常務", "本部長", "部長", "グループ長"].includes(normalizeApprovalLabel(employee.position))
-    || groups.some((group) => group.leaderId === employee.id);
-}
-
-export function canViewAllLeaves(
-  employee: Pick<EmployeeDto, "id" | "department" | "position"> | null | undefined,
-  groups: GroupDto[]
-): boolean {
-  if (!employee) return false;
-  return normalizeApprovalLabel(employee.position) === "代表取締役"
-    || normalizeApprovalLabel(employee.department).startsWith("営業")
-    || groups.some((group) => normalizeApprovalLabel(group.name).startsWith("営業")
-      && (group.leaderId === employee.id || group.memberIds.includes(employee.id)));
-}
-
-/**
- * 신청자의 부서 그룹부터 상위 그룹으로 올라가며 승인자(각 그룹의 리더) ID 목록을 만든다.
- * 신청자 본인이 리더인 그룹은 건너뛰어 본인 승인을 방지한다.
- * 조직에서 승인자를 찾지 못한 경우에만 대표를 대체 승인자로 추가한다.
- */
-export function resolveApprovalChain(
-  employee: Pick<EmployeeDto, "id" | "department"> | null | undefined,
-  groups: GroupDto[],
-  employees: Pick<EmployeeDto, "id" | "position" | "status">[] = []
-): number[] {
-  if (!employee) return [];
-  const chain: number[] = [];
-  const visited = new Set<number>();
-  const normalizedDepartment = normalizeApprovalLabel(employee.department);
-  let group = groups.find((g) => normalizeApprovalLabel(g.name) === normalizedDepartment) ?? null;
-  while (group && !visited.has(group.id)) {
-    visited.add(group.id);
-    // 승인 라인에서 제외된 그룹(예: 本部)은 리더를 건너뛰고 상위로 통과시킨다.
-    const leaderId = group.excludeFromApproval ? null : group.leaderId;
-    if (leaderId != null && leaderId !== employee.id && !chain.includes(leaderId)) {
-      chain.push(leaderId);
-    }
-    const parentId = group.parentGroupId;
-    group = parentId == null ? null : groups.find((g) => g.id === parentId) ?? null;
-  }
-  // 본인과 승인 제외 그룹을 건너뛴 뒤 승인자가 없을 때만 대표에게 보낸다.
-  if (chain.length === 0) {
-    const president = employees.find(
-      (item) => normalizeApprovalLabel(item.position) === normalizeApprovalLabel("代表取締役")
-        && normalizeApprovalLabel(item.status) === normalizeApprovalLabel("在籍")
-    );
-    if (president && president.id !== employee.id) {
-      chain.push(president.id);
-    }
-  }
-  return chain;
-}
-
-function normalizeApprovalLabel(value: string | null | undefined): string {
-  return (value ?? "")
-    .normalize("NFKC")
-    .replace(/Part/gi, "パート")
-    .replace(/\s+/g, "")
-    .trim();
-}
-
-export function resolveApprovalLeaderId(
-  employee: Pick<EmployeeDto, "id" | "department"> | null | undefined,
-  groups: GroupDto[],
-  employees: Pick<EmployeeDto, "id" | "position" | "status">[] = []
-): number | null {
-  return resolveApprovalChain(employee, groups, employees)[0] ?? null;
-}
-
-export function resolveUpperApprovalLeaderId(
-  employee: Pick<EmployeeDto, "id" | "department"> | null | undefined,
-  groups: GroupDto[],
-  employees: Pick<EmployeeDto, "id" | "position" | "status">[] = []
-): number | null {
-  const chain = resolveApprovalChain(employee, groups, employees);
-  if (chain.length < 2) return null;
-  // 조직에서 수집한 승인자 중 최상위 승인자를 사용한다.
-  return chain[chain.length - 1];
-}
-
 export async function createGroup(
   token: string,
   data: { name: string; description: string; leaderId: number | null; memberIds: number[]; parentGroupId?: number | null; color?: string | null; excludeFromApproval?: boolean | null }
@@ -615,7 +530,39 @@ export type LeaveDto = {
   rejectReason?: string | null;
   status: string;
   appliedAt: string;
+  /** 신청 시점에 확정된 1차 승인자 */
+  firstApproverId?: number | null;
+  firstApproverName?: string | null;
+  /** 신청 시점에 확정된 상위 승인자 (1단계 승인이면 null) */
+  upperApproverId?: number | null;
+  upperApproverName?: string | null;
+  /** 로그인 사원이 이 신청의 승인자인지 */
+  assignedToMe?: boolean;
+  /** 로그인 사원이 현재 단계에서 승인/거부/되돌리기를 할 수 있는지 */
+  canAct?: boolean;
 };
+
+export type LeaveApproverDto = {
+  id: number;
+  name: string;
+  department: string;
+  position: string;
+};
+
+export type LeaveApproverPreviewDto = {
+  autoApproved: boolean;
+  firstApprover: LeaveApproverDto | null;
+  upperApprover: LeaveApproverDto | null;
+};
+
+/** 지금 신청하면 배정될 승인자 (서버가 조직도로 계산) */
+export async function fetchMyLeaveApprovers(token: string): Promise<LeaveApproverPreviewDto> {
+  const res = await fetch(`${API_BASE}/api/v1/leaves/approvers/me`, {
+    headers: authRequestHeaders(token),
+  });
+  if (!res.ok) throw new Error("Failed to fetch leave approvers");
+  return (await res.json()) as LeaveApproverPreviewDto;
+}
 
 function normalizeLeaveStatus(status: string) {
   if (status === "否認" || status === "却下") {

@@ -30,6 +30,7 @@ public class GroupService {
     private final GroupRepository groupRepository;
     private final GroupMemberRepository groupMemberRepository;
     private final EmployeeRepository employeeRepository;
+    private final ApprovalExclusionRegistry approvalExclusionRegistry;
 
     public List<GroupResponse> getList() {
         return groupRepository.findAllByOrderByCreatedAtAsc().stream()
@@ -48,6 +49,7 @@ public class GroupService {
                 request.getColor(),
                 request.getExcludeFromApproval()
         ));
+        approvalExclusionRegistry.remember(group);
         List<Long> syncedMemberIds = saveMembers(group.getId(), request.getLeaderId(), request.getMemberIds());
         syncEmployeeDepartments(syncedMemberIds, group.getName());
         return toResponse(group);
@@ -69,6 +71,7 @@ public class GroupService {
                 request.getColor(),
                 request.getExcludeFromApproval()
         );
+        approvalExclusionRegistry.remember(group);
         groupMemberRepository.deleteByGroupId(id);
         groupMemberRepository.flush();
         List<Long> syncedMemberIds = saveMembers(id, request.getLeaderId(), request.getMemberIds());

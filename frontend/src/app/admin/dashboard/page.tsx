@@ -3,16 +3,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  canViewAllLeaves,
   fetchDeptNotices,
   fetchEmployees,
   fetchGroups,
   fetchLeaves,
-  resolveApprovalLeaderId,
   resolveLeaderMemberIds,
-  resolveUpperApprovalLeaderId,
   type EmployeeDto,
-  type GroupDto,
   type LeaveDto,
 } from "@/lib/api";
 import { isMockAdminSession } from "../mock-store";
@@ -360,7 +356,6 @@ export default function DashboardPage() {
   const [loadingPeople, setLoadingPeople] = useState(true);
   const [deptNotices, setDeptNotices] = useState<DeptNotice[]>([]);
   const [employees, setEmployees] = useState<EmployeeDto[]>([]);
-  const [groups, setGroups] = useState<GroupDto[]>([]);
   const [leaves, setLeaves] = useState<LeaveDto[]>([]);
   const [leaderMemberIds, setLeaderMemberIds] = useState<number[] | null | undefined>(undefined);
   const [currentMonth, setCurrentMonth] = useState(() => startOfMonth(new Date()));
@@ -386,7 +381,6 @@ export default function DashboardPage() {
     ])
       .then(([employees, leaves, groups]) => {
         setEmployees(employees);
-        setGroups(groups);
         setLeaves(leaves);
         const token = typeof window !== "undefined" ? window.sessionStorage.getItem("admin_token") : null;
         const payload = token ? parseJwtPayload(token) : null;
@@ -397,38 +391,15 @@ export default function DashboardPage() {
       .finally(() => setLoadingPeople(false));
   }, [authToken]);
   const viewer = useMemo(() => resolveViewer(employees), [employees]);
-  const employeeById = useMemo(() => new Map(employees.map((employee) => [employee.id, employee])), [employees]);
-  const canApproveLeave = (leave: LeaveDto) => {
-    if (!viewer.employee) return false;
-    const applicant = employeeById.get(leave.employeeId);
-    if (leave.status === "待機中") {
-      return resolveApprovalLeaderId(applicant, groups, employees) === viewer.employee.id;
-    }
-    if (leave.status === "上位承認待ち") {
-      return resolveUpperApprovalLeaderId(applicant, groups, employees) === viewer.employee.id;
-    }
-    return (
-      resolveApprovalLeaderId(applicant, groups, employees) === viewer.employee.id
-      || resolveUpperApprovalLeaderId(applicant, groups, employees) === viewer.employee.id
-    );
-  };
-
-  // 내가 그 단계의 지정 승인자인 대기 건만 (본인 신청·열람 전용 제외)
-  const pendingLeavesForViewer = leaderMemberIds === undefined ? [] : leaves.filter((leave) => {
-    if (leave.status !== "待機中" && leave.status !== "上位承認待ち") return false;
-    if (!viewer.employee) return false;
-    const applicant = employeeById.get(leave.employeeId);
-    return leave.status === "待機中"
-      ? resolveApprovalLeaderId(applicant, groups, employees) === viewer.employee.id
-      : resolveUpperApprovalLeaderId(applicant, groups, employees) === viewer.employee.id;
-  });
+  // 내가 그 단계의 지정 승인자인 대기 건만 (서버 판정: 신청 시점에 확정된 승인자 기준)
+  const pendingLeavesForViewer = leaderMemberIds === undefined ? [] : leaves.filter((leave) =>
+    (leave.status === "待機中" || leave.status === "上位承認待ち") && leave.canAct === true
+  );
   const pendingLeave = pendingLeavesForViewer.length;
   const effectiveDepartment = viewer.canViewAll ? "全部門" : viewer.employee?.department ?? "全部門";
 
-  const visibleLeaves = leaderMemberIds === undefined ? [] : leaves.filter((leave) => {
-    if (canViewAllLeaves(viewer.employee, groups)) return true;
-    return leave.employeeId === viewer.employee?.id || canApproveLeave(leave);
-  });
+  // 열람 범위는 서버가 이미 걸러서 내려준다.
+  const visibleLeaves = leaderMemberIds === undefined ? [] : leaves;
 
   const monthDays = useMemo(() => buildCalendarDays(currentMonth), [currentMonth]);
   const monthWeeks = useMemo(() => chunkDays(monthDays, 7), [monthDays]);

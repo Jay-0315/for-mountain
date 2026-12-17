@@ -6,12 +6,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   cancelLeave,
   fetchEmployees,
-  fetchGroups,
   fetchLeaves,
-  resolveApprovalLeaderId,
-  resolveUpperApprovalLeaderId,
   type EmployeeDto,
-  type GroupDto,
   type LeaveDto,
   updateLeaveStatus,
 } from "@/lib/api";
@@ -39,7 +35,6 @@ export default function LeaveDetailPage() {
   const [loading, setLoading] = useState(true);
   const [leave, setLeave] = useState<LeaveDto | null>(null);
   const [employees, setEmployees] = useState<EmployeeDto[]>([]);
-  const [groups, setGroups] = useState<GroupDto[]>([]);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
@@ -51,9 +46,8 @@ export default function LeaveDetailPage() {
     setLoading(true);
     setError("");
     try {
-      const [leaves, employees, groups] = await Promise.all([fetchLeaves(undefined, t), fetchEmployees(t), fetchGroups(t)]);
+      const [leaves, employees] = await Promise.all([fetchLeaves(undefined, t), fetchEmployees(t)]);
       setEmployees(employees);
-      setGroups(groups);
       setLeave(leaves.find((item) => item.id === leaveId) ?? null);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "休暇詳細を読み込めませんでした。");
@@ -80,18 +74,8 @@ export default function LeaveDetailPage() {
     leave && currentEmployee && leave.employeeId === currentEmployee.id && CANCELLABLE_STATUSES.has(leave.status)
   );
 
-  const applicant = leave ? employees.find((employee) => employee.id === leave.employeeId) : null;
-  // 각 단계의 지정 승인자만 승인/거부 가능 (ADMIN 역할이어도 우회 불가).
-  const canManageLeave = Boolean(
-    leave && currentEmployee && (
-      leave.status === "待機中"
-        ? resolveApprovalLeaderId(applicant, groups, employees) === currentEmployee.id
-        : leave.status === "上位承認待ち"
-          ? resolveUpperApprovalLeaderId(applicant, groups, employees) === currentEmployee.id
-          : resolveApprovalLeaderId(applicant, groups, employees) === currentEmployee.id
-            || resolveUpperApprovalLeaderId(applicant, groups, employees) === currentEmployee.id
-    )
-  );
+  // 각 단계의 지정 승인자만 승인/거부 가능 (서버 판정, ADMIN 역할이어도 우회 불가).
+  const canManageLeave = leave?.canAct === true;
 
   const handleStatusUpdate = async (status: LeaveDto["status"]) => {
     if (!leave) return;

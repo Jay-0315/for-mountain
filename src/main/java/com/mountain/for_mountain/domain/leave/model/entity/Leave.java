@@ -47,6 +47,14 @@ public class Leave {
     @Column(nullable = false)
     private LocalDate appliedAt;
 
+    /** 신청 시점에 확정된 1차 승인자. 이후 조직도가 바뀌어도 유지된다. */
+    @Column(name = "first_approver_id")
+    private Long firstApproverId;
+
+    /** 신청 시점에 확정된 상위 승인자. 1단계 승인이면 null. */
+    @Column(name = "upper_approver_id")
+    private Long upperApproverId;
+
     @Column(nullable = false)
     private LocalDateTime createdAt;
 
@@ -67,6 +75,16 @@ public class Leave {
         l.createdAt = LocalDateTime.now();
         l.updatedAt = LocalDateTime.now();
         return l;
+    }
+
+    public void assignApprovers(Long firstApproverId, Long upperApproverId) {
+        this.firstApproverId = firstApproverId;
+        this.upperApproverId = upperApproverId;
+        this.updatedAt = LocalDateTime.now();
+    }
+
+    public boolean hasAssignedApprovers() {
+        return firstApproverId != null;
     }
 
     public void updateStatus(String status) {
