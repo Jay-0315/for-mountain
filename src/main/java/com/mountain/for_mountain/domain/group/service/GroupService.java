@@ -126,13 +126,7 @@ public class GroupService {
                 .distinct()
                 .toList();
 
-        // An employee can belong to only one group at a time.
-        for (Long employeeId : distinctMemberIds) {
-            groupMemberRepository.deleteByEmployeeId(employeeId);
-            clearLeaderFromOtherGroups(employeeId, groupId);
-        }
-        groupMemberRepository.flush();
-
+        // 겸직 허용: 다른 그룹의 소속·리더 자리는 그대로 둔다 (例: 파트장 겸 그룹장).
         List<GroupMember> members = distinctMemberIds.stream()
                 .map(employeeId -> GroupMember.of(groupId, employeeId))
                 .toList();
@@ -210,19 +204,31 @@ public class GroupService {
         }
     }
 
+    /**
+     * 그룹에 들어온 사원의 부서명을 그룹 이름으로 맞춘다.
+     * 겸직으로 들어온 경우(이미 소속된 다른 그룹 이름이 부서명)에는 주 소속 부서명을 유지한다.
+     */
     private void syncEmployeeDepartments(List<Long> employeeIds, String departmentName) {
         if (employeeIds.isEmpty()) {
             return;
         }
 
-        employeeRepository.findAllById(employeeIds)
+        employeeRepository.findAllById(employeeIds).stream()
+                .filter(employee -> !departmentIsAnotherGroupOf(employee, departmentName))
                 .forEach(employee -> employee.updateDepartment(departmentName));
     }
 
-    private void clearLeaderFromOtherGroups(Long employeeId, Long currentGroupId) {
-        groupRepository.findByLeaderId(employeeId).stream()
-                .filter(group -> !group.getId().equals(currentGroupId))
-                .forEach(Group::clearLeader);
+    /** 사원의 현재 부서명이 (지금 다루는 그룹이 아닌) 본인이 소속된 다른 그룹의 이름인지. */
+    private boolean departmentIsAnotherGroupOf(Employee employee, String currentGroupName) {
+        String department = employee.getDepartment();
+        if (department == null || department.isBlank() || department.equals(currentGroupName)) {
+            return false;
+        }
+        Set<Long> memberGroupIds = new HashSet<>();
+        groupMemberRepository.findByEmployeeId(employee.getId())
+                .forEach(member -> memberGroupIds.add(member.getGroupId()));
+        return groupRepository.findAllById(memberGroupIds).stream()
+                .anyMatch(group -> department.equals(group.getName()));
     }
 
     private void restoreEmployeeDepartmentsAfterGroupChange(List<Long> previousMemberIds, List<Long> currentMemberIds, Long fallbackParentGroupId) {
@@ -241,6 +247,10 @@ public class GroupService {
 
         List<Long> pendingAssignmentEmployeeIds = new ArrayList<>();
         for (Employee employee : employeeRepository.findAllById(removedMemberIds)) {
+            // 겸직 그룹에서만 빠진 경우 주 소속 부서명은 그대로 둔다.
+            if (departmentIsAnotherGroupOf(employee, null)) {
+                continue;
+            }
             String departmentToApply = resolveEmployeeDepartmentFromGroups(employee.getId());
             if (departmentToApply == null) {
                 departmentToApply = fallbackDepartment;
