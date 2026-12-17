@@ -62,4 +62,3 @@ line-works:
   service-account: ${LINE_WORKS_SERVICE_ACCOUNT:}
   private-key: ${LINE_WORKS_PRIVATE_KEY:}
   oauth-redirect-uri: ${LINE_WORKS_OAUTH_REDIRECT_URI:http://localhost:3000/oauth/lineworks/callback}
-  sync-cron: ${LINE_WORKS_SYNC_CRON:0 15 2 * * *}

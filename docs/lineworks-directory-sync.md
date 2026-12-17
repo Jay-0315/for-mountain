@@ -24,12 +24,13 @@ LINE_WORKS_CLIENT_SECRET=...
 LINE_WORKS_SERVICE_ACCOUNT=...
 LINE_WORKS_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
 LINE_WORKS_OAUTH_REDIRECT_URI="https://mountain-info.com/oauth/lineworks/callback"
-LINE_WORKS_SYNC_CRON="0 15 2 * * *"
 ```
 
 The sync uses Service Account JWT authentication and read scopes for users, email/profile, groups, and orgunits.
 
 ## Manual Sync
+
+Sync runs only when an administrator triggers it; there is no scheduled sync. Leaders and groups set in the admin screen stay as they are until the next manual sync, which applies LINE WORKS again.
 
 Run from the admin settings screen or call:
 
@@ -87,7 +88,7 @@ Existing leave requests get approvers filled from the current organization once 
 - Every member page is fetched. Leadership comes from members with `isManager=true`; absence of a manager clears the old leader.
 - Groups absent from LINE WORKS, including local-only groups, and their membership links are removed. This also removes linked groups deleted remotely.
 - Colors and `excludeFromApproval` remain managed locally. Exclusions are also remembered in `approval_exclusions` (by orgunit ID, then by normalized name once that orgunit no longer exists), so a group that is deleted and recreated by sync, or renamed, keeps its exclusion. Unsetting the flag in the admin screen forgets it.
-- Scheduled and manual sync both run through the same transactional service. Invalid API payloads abort the transaction.
+- Sync runs in one transaction. Invalid API payloads abort the transaction.
 - Use the comparison action after syncing to inspect remaining field differences, skipped memberships, and unmatched employees. The comparison includes cleared remote values.
 
 ## Leave policy
