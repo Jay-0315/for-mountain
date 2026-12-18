@@ -169,6 +169,18 @@ class LeaveServiceTest {
     }
 
     @Test
+    void shachoIsTreatedAsPresident() {
+        // 직책이 社長 이어도 代表取締役 와 같이 폴백 승인자·메일 CC·자동 승인 대상이다
+        employee(1L, "applicant");
+        Employee president = employee(2L, "president", "社長");
+
+        assertThat(approversOf(1L)).containsExactly(president.getId(), null);
+        leaveService.create(request(), auth("applicant"));
+        verify(leaveMailSender).send(eq(president.getEmail()), eq(president.getEmail()), anyString(), anyString());
+        assertThat(leaveService.create(request(), auth("president")).getStatus()).isEqualTo("承認");
+    }
+
+    @Test
     void presidentDoesNotApproveOwnApplicationAsFallback() {
         Employee president = employee(1L, "president", "代表取締役");
         group(10L, "department", president.getId(), null, true);
@@ -188,6 +200,38 @@ class LeaveServiceTest {
 
         assertThat(response.getStatus()).isEqualTo("承認");
         verify(leaveMailSender).send(eq(applicant.getEmail()), eq(president.getEmail()), anyString(), contains("不要（自動承認）"));
+    }
+
+    @Test
+    void partLeaderApplicationNeedsGroupLeaderApproval() {
+        // 開発Part2 파트장(丁) → 技術グループ 그룹장(申) 승인, SI事業部(제외)로는 올라가지 않는다
+        employee(1L, "part-leader");
+        Employee groupLeader = employee(2L, "group-leader");
+        employee(3L, "division-head");
+        group(10L, "department", 1L, 20L, false);
+        group(20L, "group", 2L, 30L, false);
+        group(30L, "division", 3L, null, true);
+
+        LeaveResponse response = leaveService.create(request(), auth("part-leader"));
+
+        assertThat(response.getStatus()).isEqualTo("待機中");
+        assertThat(response.getFirstApproverId()).isEqualTo(2L);
+        assertThat(response.getUpperApproverId()).isNull();
+        verify(leaveMailSender).send(eq(groupLeader.getEmail()), any(), anyString(), anyString());
+    }
+
+    @Test
+    void leaderOfPartAndGroupWithNoApproverAboveIsApprovedImmediately() {
+        // 파트장 겸 그룹장(申): 위는 승인 제외 그룹뿐이므로 자동 승인
+        employee(1L, "part-and-group-leader");
+        employee(3L, "division-head");
+        group(10L, "department", 1L, 20L, false);
+        group(20L, "group", 1L, 30L, false);
+        group(30L, "division", 3L, null, true);
+
+        LeaveResponse response = leaveService.create(request(), auth("part-and-group-leader"));
+
+        assertThat(response.getStatus()).isEqualTo("承認");
     }
 
     @Test

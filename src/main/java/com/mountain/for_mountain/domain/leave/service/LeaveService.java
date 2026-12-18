@@ -46,9 +46,10 @@ public class LeaveService {
     private static final String STATUS_UPPER_PENDING = "上位承認待ち";
     private static final String STATUS_APPROVED = "承認";
     private static final String STATUS_REJECTED = "拒否";
-    private static final String PRESIDENT_POSITION = "代表取締役";
+    /** 대표로 취급하는 직책. 代表取締役 와 社長 은 같은 역할이다. */
+    private static final Set<String> PRESIDENT_POSITIONS = Set.of("代表取締役", "社長", "代表取締役社長");
     private static final String EMPLOYEE_ACTIVE_STATUS = "在籍";
-    private static final Set<String> AUTO_APPROVED_POSITIONS = Set.of("代表取締役", "取締役", "専務", "常務", "本部長", "部長", "グループ長");
+    private static final Set<String> AUTO_APPROVED_POSITIONS = Set.of("代表取締役", "社長", "代表取締役社長", "取締役", "専務", "常務", "本部長", "部長", "グループ長");
     private static final List<String> CANCELLABLE_STATUSES = List.of(STATUS_PENDING);
     private static final Set<String> BALANCE_DEDUCTING_LEAVE_TYPES = Set.of("有給", "午前給(有給)", "午後給(有給)");
     private static final Set<String> BALANCE_RESERVED_STATUSES = Set.of(STATUS_PENDING, STATUS_UPPER_PENDING, STATUS_APPROVED);
@@ -291,6 +292,18 @@ public class LeaveService {
         if (applicant == null) {
             return ApproverIds.NONE;
         }
+        ApproverIds fromOrg = resolveOrgApprovers(applicant, org);
+        if (fromOrg.first() != null) {
+            return fromOrg;
+        }
+        return resolvePresident(org)
+                .filter(president -> !president.getId().equals(applicant.getId()))
+                .map(president -> new ApproverIds(president.getId(), null))
+                .orElse(ApproverIds.NONE);
+    }
+
+    /** 조직도(소속 그룹 → 상위 그룹)의 리더만으로 정한 승인자. 대표 폴백은 포함하지 않는다. */
+    private ApproverIds resolveOrgApprovers(Employee applicant, Org org) {
         Long first = null;
         Group group = resolveApplicantGroup(applicant, org).orElse(null);
         Set<Long> visitedGroups = new HashSet<>();
@@ -305,13 +318,7 @@ public class LeaveService {
             }
             group = group.getParentGroupId() == null ? null : org.groupsById().get(group.getParentGroupId());
         }
-        if (first != null) {
-            return new ApproverIds(first, null);
-        }
-        return resolvePresident(org)
-                .filter(president -> !president.getId().equals(applicant.getId()))
-                .map(president -> new ApproverIds(president.getId(), null))
-                .orElse(ApproverIds.NONE);
+        return new ApproverIds(first, null);
     }
 
     /**
@@ -360,18 +367,26 @@ public class LeaveService {
     }
 
     private Optional<Employee> resolvePresident(Org org) {
-        String normalizedPosition = normalizeOrganizationLabel(PRESIDENT_POSITION);
         String normalizedStatus = normalizeOrganizationLabel(EMPLOYEE_ACTIVE_STATUS);
         return org.employeesById().values().stream()
-                .filter(employee -> normalizeOrganizationLabel(employee.getPosition()).equals(normalizedPosition))
+                .filter(this::isPresident)
                 .filter(employee -> normalizeOrganizationLabel(employee.getStatus()).equals(normalizedStatus))
                 .min(Comparator.comparing(Employee::getId));
     }
 
+    /**
+     * 자동 승인 대상.
+     * - 임원·부장·그룹장 등 지정 직책
+     * - 조직도에 자신보다 위의 승인자가 없는 그룹 리더.
+     *   상위 그룹에 리더가 있는 리더(例: 파트장)는 그 리더(例: 그룹장)의 승인을 받는다.
+     */
     private boolean isAutoApproved(Employee employee, Org org) {
         if (employee == null) return false;
-        return AUTO_APPROVED_POSITIONS.contains(normalizeOrganizationLabel(employee.getPosition()))
-                || org.groups().stream().anyMatch(group -> employee.getId().equals(group.getLeaderId()));
+        if (AUTO_APPROVED_POSITIONS.contains(normalizeOrganizationLabel(employee.getPosition()))) {
+            return true;
+        }
+        boolean leadsGroup = org.groups().stream().anyMatch(group -> employee.getId().equals(group.getLeaderId()));
+        return leadsGroup && resolveOrgApprovers(employee, org).first() == null;
     }
 
     private boolean canViewAllLeaves(Employee employee, Org org) {
@@ -389,8 +404,7 @@ public class LeaveService {
 
     private boolean isPresident(Employee employee) {
         return employee != null
-                && normalizeOrganizationLabel(employee.getPosition())
-                .equals(normalizeOrganizationLabel(PRESIDENT_POSITION));
+                && PRESIDENT_POSITIONS.contains(normalizeOrganizationLabel(employee.getPosition()));
     }
 
     private String normalizeOrganizationLabel(String value) {
